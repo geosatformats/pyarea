@@ -97,3 +97,32 @@ def test_line_times_follow_the_nominal_time(tmp_path):
     times = AreaFile(mode_a_file(tmp_path)).line_times
     assert (times - NOMINAL).max() < np.timedelta64(20, "m")
     assert pytest.approx(np.diff(times).astype(float).mean(), abs=1) == 600
+
+
+def gvar_file(tmp_path):
+    """A GVAR imager file: 228 byte line documentation, the Block 0 time (BCD YYYYDDDHHMMSSmmm) shared by the 8
+    lines of a swath, and a different block header time for every line."""
+    lines = SHAPE[0]
+    prefixes = np.zeros((lines, 232), dtype=np.uint8)
+    prefixes[:, 0:4] = 0xFF  # validity code
+
+    def put(row, start, digits):
+        prefixes[row, start:start + 8] = [int(digits[i]) << 4 | int(digits[i + 1]) for i in range(0, 16, 2)]
+
+    for line in range(lines):
+        swath_ms = 3000 + 910 * (line // 8)  # 13:01:03.000 and 0.91 s per swath
+        put(line, 4 + 6, f"1992236{13:02d}{1 + swath_ms // 60000:02d}{swath_ms // 1000 % 60:02d}{swath_ms % 1000:03d}")
+        sent_ms = swath_ms + 230 + 70 * (line % 8)
+        put(line, 4 + 2 + 4 + 8 + 16, f"1992236{13:02d}{1 + sent_ms // 60000:02d}{sent_ms // 1000 % 60:02d}"
+                                      f"{sent_ms % 1000:03d}")
+    spec = FakeArea(GOES3_IR, mode_a_data([100]), source_type="GVAR", cal_type="RAW", prefixes=prefixes, valcode=4,
+                    doc_len=228, **IR_WINDOW)
+    return write_area_file(tmp_path / "goes08.1992.236.1301.BAND_04", spec)
+
+
+def test_gvar_line_times_are_the_block_zero_time_of_the_swath(tmp_path):
+    """The lines of one swath share the Block 0 time, which moves on from swath to swath."""
+    times = AreaFile(gvar_file(tmp_path)).line_times
+    swath = np.arange(SHAPE[0]) // 8
+    expected = NOMINAL + np.timedelta64(3000, "ms") + swath * np.timedelta64(910, "ms")
+    np.testing.assert_array_equal(times, expected)
