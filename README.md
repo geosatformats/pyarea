@@ -74,6 +74,20 @@ Currently implemented navigations:
 Any other nav type raises `NotImplementedError` and names the ones that are supported.
 All of these have `to_latlon` and `to_lin_ele` for numpy arrays, which `get_lonlats` uses.
 
+### Scan times of the lines
+
+The pre-GVAR files (SMS and GOES 1 to 7) carry the time of every scan line in their line prefixes, and
+`area.line_times` reads it as an array of `datetime64[ms]` with one time per line:
+
+```python
+times = area.line_times             # None where the file has no line time
+print(np.nanmin(times), np.nanmax(times))   # when the scan began and ended; plain min() and max() give NaT
+```
+
+Mode A (`VISR`) files give it to the millisecond, Mode AA and AAA (`VAS`) files to the second. A line whose time does
+not decode, or is more than an hour from the nominal time, is `NaT`: real files have the odd line with a zero or
+garbage documentation, so take the first and last times with `np.nanmin` and `np.nanmax`, not from the first and last lines.
+
 ### Calibration
 
 SSEC's McFETCH can give a calibrated area file (with the option "UNIT") like ADDE. 
