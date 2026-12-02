@@ -23,6 +23,73 @@ logger = logging.getLogger(name)
 _AAA_PRE_BANDLIST_LEN = 4 + 512 + 116  # validity code, common documentation, VAS calibration info
 _AAA_CAL_MIN_WORDS = 117
 
+_COMMENT_CARD_BYTES = 80
+_MODE_A_PREFIX_BYTES = 132  # a 4 byte validity code and the 128 byte Mode A line documentation
+_VAS_TIME_BYTE = 520  # the HHMMSS word of a Mode AA / AAA line prefix
+_GVAR_TIME_OFFSET = 6  # bytes from the start of the line documentation to the Block 0 time of a GVAR imager line
+_GVAR_TIME_END = _GVAR_TIME_OFFSET + 8
+_LINE_TIME_WINDOW = 3600.0  # seconds from the nominal time beyond which a line time is not believed
+
+
+def _mode_a_line_seconds(prefix):
+    """Seconds of day of every line of a Mode A file, NaN where the time does not decode.
+
+    Documentation word ``w`` (1-based, NOAA Mode A "modified IR documentation") is byte ``3 + w`` of the prefix, behind
+    the validity code. The time is BCD: words 31 hour, 32 minute, 33 second, 34 millisecond / 10.
+    """
+    def bcd(word):
+        byte = prefix[:, 3 + word].astype(np.int64)
+        high, low = byte >> 4, byte & 15
+        return np.where((high < 10) & (low < 10), high * 10 + low, -1)
+
+    hour, minute, second, tens_ms = bcd(31), bcd(32), bcd(33), bcd(34)
+    ok = (hour >= 0) & (hour < 24) & (minute >= 0) & (minute < 60) & (second >= 0) & (second < 60) & (tens_ms >= 0)
+    return np.where(ok, hour * 3600 + minute * 60 + second + tens_ms / 100.0, np.nan)
+
+
+def _vas_line_seconds(prefix, byte_order):
+    """Seconds of day of every line of a Mode AA / AAA file from its HHMMSS word, NaN where it is 0 or invalid."""
+    value = np.ascontiguousarray(prefix[:, _VAS_TIME_BYTE:_VAS_TIME_BYTE + 4]).view(f'{byte_order}i4').ravel()
+    value = value.astype(np.int64)
+    hour, minute, second = value // 10000, value // 100 % 100, value % 100
+    ok = (value > 0) & (hour < 24) & (minute < 60) & (second < 60)
+    return np.where(ok, hour * 3600 + minute * 60 + second, np.nan)
+
+
+def _gvar_line_seconds(prefix, doc_start):
+    """Seconds of day of every line of a GVAR imager file, NaN where the time does not decode.
+
+    The line documentation starts with a 2 byte stray light status and a 4 byte scan status, then the 8 byte "year,
+    day and time from Block 0": BCD digits ``YYYYDDDHHMMSSmmm``. It is the same for the lines of one swath and moves
+    on from swath to swath, so it is the scan time of the swath. (The 8 bytes at byte 16 of the block header, which
+    the manual calls the time the block was sent from the ground station, differ for every line and trail the scan
+    time by a fraction of a second.)
+    """
+    start = doc_start + _GVAR_TIME_OFFSET
+    raw = prefix[:, start:start + 8].astype(np.int64)
+    high, low = raw >> 4, raw & 15
+    digits = np.stack([high, low], axis=2).reshape(len(prefix), 16)
+    ok = (digits < 10).all(axis=1)
+    digits = np.where(digits < 10, digits, 0)
+    number = lambda a, b: (digits[:, a:b] * 10 ** np.arange(b - a - 1, -1, -1)).sum(axis=1)  # noqa: E731
+    hour, minute, second, ms = number(7, 9), number(9, 11), number(11, 13), number(13, 16)
+    ok &= (hour < 24) & (minute < 60) & (second < 60)
+    return np.where(ok, hour * 3600 + minute * 60 + second + ms / 1000.0, np.nan)
+
+
+def _seconds_to_datetime(seconds, nominal):
+    """Put seconds of day on the day (the nominal one or a neighbour, for a scan across midnight) closest to the
+    nominal time; ``NaT`` where that is more than an hour away or there are no seconds."""
+    nominal = np.datetime64(nominal, 'ms')
+    midnight = nominal.astype('datetime64[D]').astype('datetime64[ms]')
+    finite = np.isfinite(seconds)
+    offset = (np.where(finite, seconds, 0.0) * 1000).round().astype('timedelta64[ms]')
+    candidates = np.stack([midnight + np.timedelta64(day * 86400000, 'ms') + offset for day in (-1, 0, 1)])
+    best = candidates[np.abs(candidates - nominal).argmin(axis=0), np.arange(len(seconds))]
+    near = np.abs(best - nominal) <= np.timedelta64(int(_LINE_TIME_WINDOW * 1000), 'ms')
+    return np.where(finite & near, best, np.datetime64('NaT', 'ms'))
+
+
 class AreaFile(BytesIO):
     """A McIDAS AREA file: directory, navigation, calibration and image data.
 
@@ -94,10 +161,28 @@ class AreaFile(BytesIO):
         self.prefix_len = self.line_prefix_len // self.datawidth
         self.data_len = self.data_block_len // self.datawidth
 
+        self._read_comments()
+
         if lazy:
             self.data = None
         else:
             self.data = self.__readdata__()
+
+    def _read_comments(self):
+        """Read the comment cards (80 ASCII characters each, their number is directory word 64) that follow the data
+        block, into ``directory.comment_cards`` and the attributes the cards define. A directory whose count does not
+        fit in the file, or whose bytes are not text, has no usable comments and is left alone."""
+        self.comment_bytes = b''
+        count = self.directory.comment_count
+        if count <= 0 or self.data_offset <= 0 or self.line_len <= 0:
+            return
+        start = self.data_offset + self.claimed_lines * self.line_len
+        raw = bytes(self.getbuffer()[start:start + count * _COMMENT_CARD_BYTES])
+        if len(raw) != count * _COMMENT_CARD_BYTES or any(b != 0 and not 32 <= b < 127 for b in raw):
+            logger.debug('%s: the %d comment cards of the directory are not in the file', self.source, count)
+            return
+        self.comment_bytes = raw
+        self.directory.add_comments(raw)
 
     def _block_end(self, offset):
         """End of the block starting at ``offset``: the next block's start, or the end of the file."""
@@ -544,6 +629,28 @@ class AreaFile(BytesIO):
     def creation_datetime(self):
         return self.directory.creation_time
 
+    @cached_property
+    def line_times(self):
+        """Scan time of every line as ``datetime64[ms]``, ``NaT`` for lines whose time cannot be trusted.
+
+        Mode A (``VISR``) files carry the time of each line in BCD in the line documentation (millisecond
+        resolution); Mode AA and AAA (``VAS``) files carry it as a decimal HHMMSS integer in the line prefix (whole
+        seconds); GVAR imager files carry the Block 0 time of the swath in BCD (millisecond resolution, the same for
+        the lines of a swath). A line is ``NaT`` when its time does not decode or is more than an hour from the
+        nominal time: real files have the odd line with a zero or garbage documentation. ``None`` for files without a
+        known line time (no line prefix, or another source type).
+        """
+        if self.source_type == 'VISR' and self.line_prefix_len >= _MODE_A_PREFIX_BYTES:
+            seconds = _mode_a_line_seconds(self._line_array()[:, :self.line_prefix_len])
+        elif self.source_type in ('VAS', 'AAA') and self.line_prefix_len >= _VAS_TIME_BYTE + 4:
+            seconds = _vas_line_seconds(self._line_array()[:, :self.line_prefix_len], self.directory.byte_order)
+        elif self.source_type == 'GVAR' and self.directory.prefix_doc_length >= _GVAR_TIME_END:
+            doc_start = 4 if self.directory.validity_code != 0 else 0
+            seconds = _gvar_line_seconds(self._line_array()[:, :self.line_prefix_len], doc_start)
+        else:
+            return None
+        return _seconds_to_datetime(seconds, self.nominal_datetime)
+
     def _data_block_bytes(self):
         """The data block as it goes in the file: each line's prefix as read, then its pixels in the file's byte
         order and band-interleaved by pixel, from ``self.data`` (so a changed ``data`` is saved)."""
@@ -584,6 +691,7 @@ class AreaFile(BytesIO):
                 #if theer is not datLoc there si not AreaFile
                 aft.seek(self.data_offset)
                 aft.write(self._data_block_bytes())
+                aft.write(self.comment_bytes)  # the comment cards follow the data block
 
 
             if compress_level is not None:
