@@ -70,7 +70,8 @@ def test_mode_aa_and_aaa_line_times(tmp_path):
             for line in range(1, SHAPE[0]):
                 word = np.array([130100 + line], dtype=f"{order}i4")  # an array: a scalar has no byte order
                 spec.prefixes[line, 520:524] = np.frombuffer(word.tobytes(), dtype=np.uint8)
-            times = AreaFile(write_area_file(tmp_path / f"goes.{spec.source_type}.{endian}.AREA_IR", spec)).line_times
+            name = f"goes.{spec.source_type}.{'big' if endian == '>' else 'little'}.AREA_IR"  # no < or > on Windows
+            times = AreaFile(write_area_file(tmp_path / name, spec)).line_times
             assert np.isnat(times[0])
             np.testing.assert_array_equal(times[1:], NOMINAL + np.arange(1, SHAPE[0]) * np.timedelta64(1, "s"))
 
