@@ -202,7 +202,9 @@ class _DirectoryMixin:
         for ci in range(self.comment_count):
             card_end = card_start+80
             card_bytes = comment_bytes[card_start:card_end]
-            card_txt = struct.unpack(f'{self.byte_order}80s', card_bytes)[0].decode('utf-8')
+            card_start = card_end  # before anything can skip to the next card
+            card_txt = struct.unpack(f'{self.byte_order}80s', card_bytes)[0].decode('ascii', 'replace')
+            card_txt = card_txt.replace('\x00', ' ')
             #card_txt = card_bytes.decode('utf-8', 'ignore')
 
             try:
@@ -244,8 +246,6 @@ class _DirectoryMixin:
                         setattr(self, card_name, [old_val, val])
             except Exception as e:
                 logger.error(f'Failed to parse card number {ci} on {self.id_text}. Error is {str(e)}')
-
-            card_start = card_end
 
     @property
     def id_text(self):

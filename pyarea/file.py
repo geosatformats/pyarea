@@ -23,6 +23,7 @@ logger = logging.getLogger(name)
 _AAA_PRE_BANDLIST_LEN = 4 + 512 + 116  # validity code, common documentation, VAS calibration info
 _AAA_CAL_MIN_WORDS = 117
 
+_COMMENT_CARD_BYTES = 80
 _MODE_A_PREFIX_BYTES = 132  # a 4 byte validity code and the 128 byte Mode A line documentation
 _VAS_TIME_BYTE = 520  # the HHMMSS word of a Mode AA / AAA line prefix
 _GVAR_TIME_OFFSET = 6  # bytes from the start of the line documentation to the Block 0 time of a GVAR imager line
@@ -160,10 +161,28 @@ class AreaFile(BytesIO):
         self.prefix_len = self.line_prefix_len // self.datawidth
         self.data_len = self.data_block_len // self.datawidth
 
+        self._read_comments()
+
         if lazy:
             self.data = None
         else:
             self.data = self.__readdata__()
+
+    def _read_comments(self):
+        """Read the comment cards (80 ASCII characters each, their number is directory word 64) that follow the data
+        block, into ``directory.comment_cards`` and the attributes the cards define. A directory whose count does not
+        fit in the file, or whose bytes are not text, has no usable comments and is left alone."""
+        self.comment_bytes = b''
+        count = self.directory.comment_count
+        if count <= 0 or self.data_offset <= 0 or self.line_len <= 0:
+            return
+        start = self.data_offset + self.claimed_lines * self.line_len
+        raw = bytes(self.getbuffer()[start:start + count * _COMMENT_CARD_BYTES])
+        if len(raw) != count * _COMMENT_CARD_BYTES or any(b != 0 and not 32 <= b < 127 for b in raw):
+            logger.debug('%s: the %d comment cards of the directory are not in the file', self.source, count)
+            return
+        self.comment_bytes = raw
+        self.directory.add_comments(raw)
 
     def _block_end(self, offset):
         """End of the block starting at ``offset``: the next block's start, or the end of the file."""
@@ -617,9 +636,9 @@ class AreaFile(BytesIO):
         Mode A (``VISR``) files carry the time of each line in BCD in the line documentation (millisecond
         resolution); Mode AA and AAA (``VAS``) files carry it as a decimal HHMMSS integer in the line prefix (whole
         seconds); GVAR imager files carry the Block 0 time of the swath in BCD (millisecond resolution, the same for
-        the lines of a swath). A line is ``NaT`` when its time does not decode or is more than an hour from the nominal time:
-        real files have the odd line with a zero or garbage documentation. ``None`` for files without a known line
-        time (no line prefix, or another source type).
+        the lines of a swath). A line is ``NaT`` when its time does not decode or is more than an hour from the
+        nominal time: real files have the odd line with a zero or garbage documentation. ``None`` for files without a
+        known line time (no line prefix, or another source type).
         """
         if self.source_type == 'VISR' and self.line_prefix_len >= _MODE_A_PREFIX_BYTES:
             seconds = _mode_a_line_seconds(self._line_array()[:, :self.line_prefix_len])
@@ -672,6 +691,7 @@ class AreaFile(BytesIO):
                 #if theer is not datLoc there si not AreaFile
                 aft.seek(self.data_offset)
                 aft.write(self._data_block_bytes())
+                aft.write(self.comment_bytes)  # the comment cards follow the data block
 
 
             if compress_level is not None:
