@@ -33,3 +33,11 @@ def test_save_keeps_the_comment_cards(tmp_path):
     original = file_with_cards(tmp_path, ["one", "two"])
     saved = AreaFile(original).save(str(tmp_path / "out.area"))
     assert Path(saved).read_bytes() == Path(original).read_bytes()
+
+
+def test_comment_cards_keep_their_text_and_only_names_become_attributes(tmp_path):
+    cards = ["Observer = Pytest", "dir/file_linele = 2621", "PLACE=ULEFT BAND=4 SIZE=2704 5205"]
+    area = AreaFile(file_with_cards(tmp_path, cards))
+    assert area.directory.comment_cards == cards
+    assert area.directory.observer == "Pytest"
+    assert not hasattr(area.directory, "dir/file_linele")

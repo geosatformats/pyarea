@@ -204,14 +204,14 @@ class _DirectoryMixin:
             card_bytes = comment_bytes[card_start:card_end]
             card_start = card_end  # before anything can skip to the next card
             card_txt = struct.unpack(f'{self.byte_order}80s', card_bytes)[0].decode('ascii', 'replace')
-            card_txt = card_txt.replace('\x00', ' ')
+            card_txt = card_txt.replace('\x00', ' ').rstrip()
             #card_txt = card_bytes.decode('utf-8', 'ignore')
 
             try:
                 try:
                     card_name, sval = card_txt.split('=')
                 except Exception:
-                    self.comment_cards.append(str(card_txt))
+                    self.comment_cards.append(card_txt)
                     continue
 
                 card_name = card_name.strip()
@@ -233,7 +233,9 @@ class _DirectoryMixin:
                 card_name = card_name.replace('}', '')
                 card_name = card_name.lower()
                 # print(f'{card_name} = {val}')
-                self.comment_cards.append(f'{card_name} = {val}')
+                self.comment_cards.append(card_txt)  # the card as written; the attribute below is its parsed form
+                if not card_name.isidentifier():  # a command line or a path, not a name for an attribute
+                    continue
                 if card_name not in self._card_names:
                     if not hasattr(self, card_name):  # never replace a directory field or method
                         setattr(self, card_name, val)
@@ -331,7 +333,7 @@ class _DirectoryMixin:
         if self.comment_count:
             for card in self.comment_cards:
                 if 'unit' in card:
-                    n, v = card.split('=')
+                    n, v = card.split('=', 1)
                     uname, ucomment = v.strip().split(' "')
                     unit_options.append(uname)
 
