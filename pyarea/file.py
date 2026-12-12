@@ -15,7 +15,7 @@ from pyarea.calibration import (
 )
 from pyarea.directory import DIRECTORY_BYTES, area_directory
 from pyarea.nav import AreaNav
-from pyarea.utils import INT32SIZE
+from pyarea.utils import INT32SIZE, BCDDateTime, compose_area_name
 
 _, name = os.path.split(__file__)
 logger = logging.getLogger(name)
@@ -56,25 +56,36 @@ def _vas_line_seconds(prefix, byte_order):
     return np.where(ok, hour * 3600 + minute * 60 + second, np.nan)
 
 
+# Line prefix of a GVAR imager line (McIDAS Programmers' Manual; OGE tables 3-5 to 3-7), byte offsets from the start of
+# the prefix when the directory has a validity code (4 bytes):
+#   0-3    validity code
+#   4-5    block header CRC / stray light status (last three bits only)
+#   6-9    scan status (OGE table 3-6): bit 8 IMC active, bit 16 yaw flip, bits 17-31 detector validity
+#   10-17  year, day and time from Block 0, BCD
+#   18-47  block header (30 bytes); its bytes 17-24 (prefix 34-41) are the time the block was sent by the ground station
+#   48-79  additional line documentation: 16 right-justified 10-bit fields (mask 0x03FF)
+#   80-229 first 150 words of the Block 0 record, 230-231 zero (a single band prefix is 232 bytes)
 def _gvar_line_seconds(prefix, doc_start):
     """Seconds of day of every line of a GVAR imager file, NaN where the time does not decode.
 
     The line documentation starts with a 2 byte stray light status and a 4 byte scan status, then the 8 byte "year,
-    day and time from Block 0": BCD digits ``YYYYDDDHHMMSSmmm``. It is the same for the lines of one swath and moves
-    on from swath to swath, so it is the scan time of the swath. (The 8 bytes at byte 16 of the block header, which
-    the manual calls the time the block was sent from the ground station, differ for every line and trail the scan
-    time by a fraction of a second.)
+    day and time from Block 0": BCD digits ``YYYYDDDHHMMSSmmm`` (``BCDDateTime``). It is the same for the lines of one
+    swath and moves on from swath to swath, so it is the scan time of the swath. (The 8 bytes at byte 16 of the block
+    header, which the manual calls the time the block was sent from the ground station, differ for every line and
+    trail the scan time by a fraction of a second.)
     """
     start = doc_start + _GVAR_TIME_OFFSET
-    raw = prefix[:, start:start + 8].astype(np.int64)
-    high, low = raw >> 4, raw & 15
-    digits = np.stack([high, low], axis=2).reshape(len(prefix), 16)
-    ok = (digits < 10).all(axis=1)
-    digits = np.where(digits < 10, digits, 0)
-    number = lambda a, b: (digits[:, a:b] * 10 ** np.arange(b - a - 1, -1, -1)).sum(axis=1)  # noqa: E731
-    hour, minute, second, ms = number(7, 9), number(9, 11), number(11, 13), number(13, 16)
-    ok &= (hour < 24) & (minute < 60) & (second < 60)
-    return np.where(ok, hour * 3600 + minute * 60 + second + ms / 1000.0, np.nan)
+    stamps, line_stamp = np.unique(np.ascontiguousarray(prefix[:, start:start + 8]), axis=0, return_inverse=True)
+    seconds = np.full(len(stamps), np.nan)
+    for i, stamp in enumerate(stamps):
+        if ((stamp >> 4) > 9).any() or ((stamp & 15) > 9).any():  # not BCD digits
+            continue
+        try:
+            moment = BCDDateTime.from_buffer_copy(stamp.tobytes()).python_value()
+        except ValueError:  # a day or time that does not exist
+            continue
+        seconds[i] = moment.hour * 3600 + moment.minute * 60 + moment.second + moment.microsecond / 1e6
+    return seconds[line_stamp.reshape(-1)]
 
 
 def _seconds_to_datetime(seconds, nominal):
@@ -265,33 +276,17 @@ class AreaFile(BytesIO):
             return object.__getattribute__(self, name)
 
     @property
-    def istim(self):
-        """
-        Computes an approximation of scan time in miliseconds of a swath if the image was produced by
-        GOES 8-15 instruments
-        :return:
-        """
-        sens = self.areaDirectory.sensor
-        if sens.startswith('GOES'):
-
-            try:
-                instr = sens[-2:]
-                iinstr = int(instr)
-                if iinstr >= 8:
-                    return int(round((self.origNumElements * self.resolution[1]) * 954) / 20834.)
-            except Exception:
-                pass
-
-    @property
     def imgbox(self):
         """
             Property
-            Computes and returns the bounding box as a tuple (stline, endline, stelem, endelem)
+            Computes and returns the bounding box of the image, in the full resolution coordinates of the satellite
+            image, as a tuple (stline, endline, stelem, endelem). It covers the lines that are in the file, so it is
+            smaller than ``directory.imgbox`` (the lines the directory says) when the file is cut short.
         """
         start_line = self.directory.line_ul
-        end_line = start_line + self.lines
+        end_line = start_line + self.lines * self.directory.line_res
         start_elem = self.directory.element_ul
-        end_elem = start_elem + self.elements
+        end_elem = start_elem + self.elements * self.directory.element_res
         return start_line, end_line, start_elem, end_elem
 
     @property
@@ -305,17 +300,6 @@ class AreaFile(BytesIO):
     @property
     def npdtype(self):
         return f'{self.directory.byte_order}{"i" if self.datawidth == 4 else "u"}{self.datawidth}'
-
-
-    @property
-    def file_name(self):
-        """
-            Property
-            returns the file name of the AREA file
-        """
-        if self.source:
-            _, name = os.path.split(self.source)
-            return name
 
 
     @property
@@ -663,15 +647,31 @@ class AreaFile(BytesIO):
         block[:, self.line_prefix_len:self.line_prefix_len + self.line_data_len] = pixel_bytes
         return block.tobytes()
 
-    def save(self, to_file_path=None, compress_level=None):
+    def save(self, to_file_path=None, compress_level=None, folder=None, coverage=None):
         """
-        Saves the AreaFile to disk. Optionally supply a string representing the coverage of the AreaFile to be
-        incorporated in the name. Optionally compress to gzip
-        :param folder: str, full path to folder where data will be saved
-        :param coverage: str, the coverage ex SH, NH for goes images
-        :param compress_level: int, if provided  the image will be compressed using gzip and specified compresslevel
+        Saves the AreaFile to disk, with the line prefixes, the comment cards and the byte order of the file.
+
+        Give either the full path of the file or the folder to put it in. In a folder the file is named after the
+        image by ``pyarea.utils.compose_area_name``, ``<sensor>_B<band>_<yyyymmdd><hhmm>[_<coverage>].pyarea``.
+
+        :param to_file_path: str, absolute path of the file to write
+        :param compress_level: int, if provided the image is compressed with gzip at that level and saved with a
+            ``.z`` extension added
+        :param folder: str, absolute path of an existing folder; the name of the file is composed from the image
+        :param coverage: str, with ``folder`` only: the coverage of the image (e.g. SH, NH for GOES images), added
+            at the end of the composed name
         :return: str, the full path of the saved file
         """
+        if (to_file_path is None) == (folder is None):
+            raise ValueError('save needs either to_file_path or folder, and not both')
+        if folder is None:
+            if coverage is not None:
+                raise ValueError('coverage is only used to compose the name of a file in a folder')
+        else:
+            assert os.path.isabs(folder), 'folder arg %s is not an absolute path' % folder
+            if not os.path.isdir(folder):
+                raise NotADirectoryError(folder)
+            to_file_path = os.path.join(folder, compose_area_name(self.directory, coverage))
 
         assert os.path.isabs(to_file_path), 'to_file_path arg %s is not an absolute path' % to_file_path
         try:
@@ -707,154 +707,3 @@ class AreaFile(BytesIO):
         except Exception:
 
             raise
-
-    @property
-    def imc_flip(self):
-        """
-        Computes
-
-        Line Prefix COntent
-              Validity Code: 4 bytes
-              Documentation: 76 bytes. The documentation region
-            consists of the following:
-            - Block Header CRC: 2 bytes. Last three bits only;
-            bit is set if Block Header copy is good. This data
-            is usually 00,07.
-            - Scan Status: 4 bytes (OGE Table 3-6)
-            - Year, Day, Time from Block 0: 8 bytes
-            - Block Header: 30 bytes (OGE Table 3-5)
-              Bytes 17-24 now contain the time the block was disseminated from
-              the ground station.
-            - Additional Line Documentation: 32 bytes. 16 10-
-            bit fields, right-justified. (OGE Table 3-7)
-            The 6 bit field on the left hand side is not zero filled.
-            To get the 10 bit field a logical AND against 03FF (hex) must be used.
-
-        :return:
-        """
-        if self.directory.source_type.decode() in ['GVAR', 'VISR']:
-
-            if self.directory.line_prefix_length == 0:
-
-                raise Exception('Cannot extract imc anf flip flags  because the image lines have no  documentation ' )
-        else:
-            raise Exception('The Area file was not produced from a GVAR stream. '
-                            'The IMC and FLIP flags do not apply in this case.')
-
-        import ctypes as C
-
-        if self.directory.byte_order == '>':
-            klass = C.BigEndianStructure
-        else:
-            klass = C.LittleEndianStructure
-
-        class ISCAN(klass):
-
-            """
-                ' 0 Frame Start',
-                ' 1 Frame End',
-                ' 2 Frame break ( lines lost )',
-                ' 3 Line break ( Pixels lost )',
-                ' 4 Priority 1 frame data ',
-                ' 5 Priority 2 frame data ',
-                ' 6 East-to-west scan',
-                ' 7 South-to-north scan',
-                ' 8 IMC active',
-                ' 9 Lost header block',
-                '10 Lost trailer block',
-                '11 Lost telemetry data',
-                '12 (Star sense) time break',
-                '13 Side 2 (secondary) active',
-                '14 Visible normalization active',
-                '15 IR calibration active',
-                '16 yaw-flipped mode (GOES-10)',
-                '17 IR detector 1 data not valid',
-                '18 IR detector 2 data not valid',
-                '19 IR detector 3 data not valid',
-                '20 IR detector 4 data not valid',
-                '21 IR detector 5 data not valid',
-                '22 IR detector 6 data not valid',
-                '23 IR detector 7 data not valid',
-                '24 Visible detector 1 data not valid',
-                '25 Visible detector 2 data not valid',
-                '26 Visible detector 3 data not valid',
-                '27 Visible detector 4 data not valid',
-                '28 Visible detector 5 data not valid',
-                '29 Visible detector 6 data not valid',
-                '30 Visible detector 7 data not valid',
-                '31 Visible detector 8 data not valid'
-            """
-            _pack_ = 1
-            _layout_ = "ms"  # what Python used implicitly; spelled out since 3.14 deprecates the default
-
-            _fields_ = (('frame_start', C.c_uint8, 1),  # 0
-                        ('frame_end', C.c_uint8, 1),  # 1
-                        ('frame_break', C.c_uint8, 1),  # 2
-                        ('line_break', C.c_uint8, 1),  # 3
-                        ('priority1', C.c_uint8, 1),  # 4
-                        ('priority2', C.c_uint8, 1),  # 5
-                        ('west_to_east', C.c_uint8, 1),  # 6
-                        ('north_to_south', C.c_uint8, 1),  # 7
-                        ('imc_active', C.c_uint8, 1),  # 8
-                        ('header_lost', C.c_uint8, 1),  # 9
-                        ('trailer_lost', C.c_uint8, 1),  # 10
-                        ('telemetry_lost', C.c_uint8, 1),  # 11
-                        ('time_break', C.c_uint8, 1),  # 12
-                        ('side2', C.c_uint8, 1),  # 13
-                        ('vis_normalization', C.c_uint8, 1),  # 14
-                        ('ir_calibration', C.c_uint8, 1),  # 15
-                        ('yaw_flip', C.c_uint8, 1),  # 16
-                        ('irdet1_invalid', C.c_uint8, 1), ('irdet2_invalid', C.c_uint8, 1),
-                        ('irdet3_invalid', C.c_uint8, 1), ('irdet4_invalid', C.c_uint8, 1),
-                        ('irdet5_invalid', C.c_uint8, 1), ('irdet6_invalid', C.c_uint8, 1),
-                        ('irdet7_invalid', C.c_uint8, 1), ('visdet1_invalid', C.c_uint8, 1),
-                        ('visdet2_invalid', C.c_uint8, 1), ('visdet3_invalid', C.c_uint8, 1),
-                        ('visdet4_invalid', C.c_uint8, 1), ('visdet5_invalid', C.c_uint8, 1),
-                        ('visdet6_invalid', C.c_uint8, 1), ('visdet7_invalid', C.c_uint8, 1),
-                        ('visdet8_invalid', C.c_uint8, 1),)
-
-            def bstring(self):
-                return ''.join([str(getattr(self, e[0])) for e in self._fields_])
-
-
-        '''
-        line prefix length = doc + cal + band + 4 (if valcode is present)
-        line data length = nbands*nele*nbytes
-        line length = line prefix length + line data length
-        data block length = nlines * line length
-        '''
-
-        try:
-
-
-            mask = self.__datamask__().ravel()
-
-
-            # #
-            # for b in range(self.num_bands):
-
-            # t he line prefix is 4 bytes, so we view it as 1 byte
-            prfx1 = self.data_block[~mask].reshape(self.lines, self.prefix_len).view('u1')
-            # some story
-
-            # valid = prfx1.view('%si4' % self.BYTE_ORDER)
-
-            if self.directory.validity_code:  # this is the validity code, if its value is present in yhe header
-                # one vcould also use byte position 23 or 24 , to chcek valid lines using block0 header
-                # valid_lines_mask = valid[:,0] == self.valcode
-                # valid_lines = prfx1[:,INT32SIZE:][valid_lines_mask]
-                lines = prfx1[:, INT32SIZE:]
-            else:
-                lines = prfx1
-            valid_lines_mask = lines[:, 22].view(bool)
-            valid_lines = lines[valid_lines_mask]
-            if not lines.size > 0:
-                raise Exception('The Area files dodo not have any valid lines as per block0 data form the line prefix')
-            aline = valid_lines[0]
-            astatus = ISCAN.from_buffer_copy(aline[2:6])
-            return astatus.imc_active, astatus.yaw_flip
-
-
-        except Exception as e:
-            raise Exception(f'Failed to fetch IMC and FLIP flags from {self.__class__.__name__} object, '
-                            f'Error is {e}') from e

@@ -75,12 +75,19 @@ class TestNavigationInternals:
         """A negative anomaly can carry the epoch over midnight."""
         assert nav._epoch(92236, 230000, -3.0) == (92237, 20000)
 
-    def test_wrong_magic_is_rejected(self):
+    def test_wrong_nav_type_is_rejected(self):
         """Refuse a nav block that does not start with GOES."""
+        gnav = nav.GOESNav.__new__(nav.GOESNav, navblock=tuple(make_nav_words()), byte_order=">", int_format="i")
+        gnav.navtype = "GVAR"
+        with pytest.raises(ValueError, match="Invalid navigation type"):
+            gnav.__init__(navblock=tuple(make_nav_words()))
+
+    def test_a_block_that_does_not_say_goes_is_not_a_goes_navigation(self):
+        """Through AreaNav the first word picks the class, so a zeroed type word never reaches GOESNav."""
         words = make_nav_words()
         words[0] = 0
-        with pytest.raises(ValueError, match="Not a GOES nav block"):
-            _build(words)
+        with pytest.raises(NotImplementedError):
+            nav.AreaNav(navblock=tuple(int(w) for w in words), byte_order=">", int_format="i")
 
     def test_picture_center_line_with_four_decimals(self):
         """A picture center line of a million or more is stored times ten thousand."""

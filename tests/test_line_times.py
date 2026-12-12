@@ -1,5 +1,6 @@
 """Tests for AreaFile.line_times: the scan time of every line, read from the line prefixes."""
 import datetime as dt
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -127,3 +128,19 @@ def test_gvar_line_times_are_the_block_zero_time_of_the_swath(tmp_path):
     swath = np.arange(SHAPE[0]) // 8
     expected = NOMINAL + np.timedelta64(3000, "ms") + swath * np.timedelta64(910, "ms")
     np.testing.assert_array_equal(times, expected)
+
+
+def test_gvar_lines_with_a_time_that_is_not_bcd_or_does_not_exist_are_nat(tmp_path):
+    """A swath whose Block 0 time has a digit above 9, or hour 99, has no time; the other swaths keep theirs."""
+    path = Path(gvar_file(tmp_path))
+    data = bytearray(path.read_bytes())
+    area = AreaFile(path)
+    for swath, stamp in ((0, bytes([0x19, 0x92, 0x23, 0x6A, 0x13, 0x01, 0x03, 0x00])),  # digit 0xA
+                         (1, bytes([0x19, 0x92, 0x23, 0x69, 0x99, 0x01, 0x03, 0x00]))):  # hour 99
+        for line in range(swath * 8, swath * 8 + 8):
+            start = area.data_offset + line * area.line_len + 10
+            data[start:start + 8] = stamp
+    path.write_bytes(bytes(data))
+    times = AreaFile(path).line_times
+    assert np.isnat(times[:16]).all()
+    assert not np.isnat(times[16:]).any()

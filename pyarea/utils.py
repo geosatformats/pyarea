@@ -226,91 +226,12 @@ def bcdtime2datetime(bytes=None, byte_order=None):
     return bcd_words_to_datetime(word1, word2)
 
 
-def julday(month, day, year, hour=0, minute=0, second=0):
+def compose_area_name(adir, coverage=None):
+    """Name for an AREA file saved from a directory: ``<sensor>_B<band>_<yyyymmdd><hhmm>[_<coverage>].pyarea``.
+
+    The band is the first band of the file; a directory without a band map has no ``_B<band>`` part.
     """
-    Julian date from month, day, and year (can be scalars or arrays)
-
-    Parameters
-    ----------
-    month : numpy.ndarray or int32
-        Month.
-    day : numpy.ndarray or int32
-        Day.
-    year : numpy.ndarray or int32
-        Year.
-    hour : numpy.ndarray or int32, optional
-        Hour.
-    minute : numpy.ndarray or int32, optional
-        Minute.
-    second : numpy.ndarray or int32, optional
-        Second.
-
-
-
-    Returns
-    -------
-    jul : numpy.ndarray or double
-        Julian day.
-    """
-    month = np.array(month)
-    day = np.array(day)
-    inJanFeb = month <= 2
-    jy = year - inJanFeb
-    jm = month + 1 + inJanFeb * 12
-
-    jul = np.int32(np.floor(365.25 * jy) +
-                   np.floor(30.6001 * jm) + (day + 1720995.0))
-    ja = np.int32(0.01 * jy)
-    jul += 2 - ja + np.int32(0.25 * ja)
-
-    jul = jul + hour / 24.0 - 0.5 + minute / 1440.0 + second / 86400.0
-
-    return jul
-
-
-def caldat(julian):
-    """
-    Calendar date (month, day, year) from julian date, inverse of 'julday()'
-    Return value:  month, day, and year in the Gregorian
-    Works only for years past 1582!
-
-    Parameters
-    ----------
-    julian : numpy.ndarray or double
-        Julian day.
-
-    Returns
-    -------
-    month : numpy.ndarray or int32
-        Month.
-    day : numpy.ndarray or int32
-        Day.
-    year : numpy.ndarray or int32
-        Year.
-    """
-    jn = np.int32(((np.array(julian) + 0.000001).round()))
-
-    jalpha = np.int32(((jn - 1867216) - 0.25) / 36524.25)
-    ja = jn + 1 + jalpha - (np.int32(0.25 * jalpha))
-    jb = ja + 1524
-    jc = np.int32(6680.0 + ((jb - 2439870.0) - 122.1) / 365.25)
-    jd = np.int32(365.0 * jc + (0.25 * jc))
-    je = np.int32((jb - jd) / 30.6001)
-
-    day = jb - jd - np.int32(30.6001 * je)
-    month = je - 1
-    month = (month - 1) % 12 + 1
-    year = jc - 4715
-    year = year - (month > 2)
-
-    return month, day, year
-
-
-def compose_area_name(adir=None,coverage=None, ):
-
-    band = adir.bands[0]
-    nom_dt = adir.nominal_time
-    date_str = nom_dt.date().strftime('%Y%m%d')
-    time_str = nom_dt.time().strftime('%H%M')
+    nominal = adir.nominal_time
+    band = '_B%s' % adir.bands[0] if adir.bands else ''
     cov = '_%s' % coverage if coverage else ''
-    return '%s_B%s_%s%s%s.pyarea' % (adir.sensor, band, date_str, time_str, cov)
+    return '%s%s_%s%s.pyarea' % (adir.sensor, band, nominal.strftime('%Y%m%d%H%M'), cov)

@@ -6,7 +6,7 @@ import struct
 import numpy as np
 
 from pyarea.sensors import SENSORS, get_sensor
-from pyarea.utils import yyyddd_hhmmss2datetime
+from pyarea.utils import is_mcmissing, yyyddd_hhmmss2datetime
 
 _, n = os.path.split(os.path.abspath(__file__))
 logger = logging.getLogger(n)
@@ -121,10 +121,6 @@ class _DirectoryMixin:
     def __hash__(self):
         return hash(self.words.tobytes())
 
-    @property
-    def buffer(self):
-        return C.string_at(C.byref(self), C.sizeof(self))
-
     def __repr__(self):
         return self.__str__()
 
@@ -139,14 +135,14 @@ class _DirectoryMixin:
     def calibration_unit_name(self):
         """The unit of the stored values (directory word 58, ASCII), or None where the file gives none."""
         raw = self.dir_bytes[57 * 4:58 * 4]
-        if self.units in (0, _MCMISSING):
+        if self.units == 0 or is_mcmissing(self.units):
             return None
         return raw.decode('ascii', errors='replace').strip('\x00 ') or None
 
     @property
     def calibration_scale_factor(self):
         """The scaling factor of the stored values (word 59); 1 where it is 0 or missing, as in VisAD."""
-        return 1 if self.scaling in (0, _MCMISSING) else self.scaling
+        return 1 if self.scaling == 0 or is_mcmissing(self.scaling) else self.scaling
 
     def check(self, file_size=None):
         """Sanity checks on the directory; returns a list of messages, empty when nothing looks wrong.
@@ -262,25 +258,14 @@ class _DirectoryMixin:
     def imgbox(self):
         """
             Property
-            Computes are returns the bounding box as a tuple (stline, endline, stelem, endelem)
+            Computes and returns the bounding box of the image, in the full resolution coordinates of the satellite
+            image, as a tuple (stline, endline, stelem, endelem). The lines and elements of a file are
+            ``line_res`` and ``element_res`` apart in that image.
         """
         start_line = self.line_ul
-        end_line = self.line_ul + self.lines
+        end_line = self.line_ul + self.lines * self.line_res
         start_elem = self.element_ul
-        end_elem = self.element_ul + self.elements
-        return start_line, end_line, start_elem, end_elem
-
-
-    @property
-    def vis_imgbox(self):
-        """
-            Property
-            Computes are returns the bounding box as a tuple (stline, endline, stelem, endelem)
-        """
-        start_line = self.line_ul
-        end_line = self.line_ul + self.lines*self.line_res
-        start_elem = self.element_ul
-        end_elem = self.element_ul + self.elements*self.element_res
+        end_elem = self.element_ul + self.elements * self.element_res
         return start_line, end_line, start_elem, end_elem
 
     @property
@@ -327,7 +312,6 @@ class _DirectoryMixin:
         except Exception:
             return None, None
 
-
     def get_units(self):
         unit_options = list()
         if self.comment_count:
@@ -353,7 +337,6 @@ class _AreaDirectoryLE(_DirectoryMixin, C.LittleEndianStructure):
     _fields_ = HEADER_FIELDS
 
 
-_MCMISSING = -2139062144  # 0x80808080, the McIDAS "missing" value
 _DIRECTORY_CLASSES = {'>': _AreaDirectoryBE, '<': _AreaDirectoryLE}
 DIRECTORY_BYTES = 256
 

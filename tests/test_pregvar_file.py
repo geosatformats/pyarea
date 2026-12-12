@@ -302,6 +302,22 @@ class TestNavigation:
         assert type(nav).__name__ == "GOESNav"
         assert nav.getSubpoint()[1] == pytest.approx(SUB_LON, abs=0.01)
 
+    def test_image_box_is_in_full_resolution_coordinates(self, mode_a_ir_file, mode_a_vis_file):
+        """The 16 x 24 IR window at resolution 8 x 4 spans 128 lines and 96 elements; the VIS one is at 1 x 1."""
+        ir, vis = AreaFile(mode_a_ir_file), AreaFile(mode_a_vis_file)
+        assert ir.imgbox == ir.directory.imgbox == (7213, 7213 + 16 * 8, 7592, 7592 + 24 * 4)
+        assert vis.imgbox == (7276, 7276 + 16, 7631, 7631 + 24)
+
+    def test_image_box_of_a_file_cut_short_covers_the_lines_it_has(self, mode_a_ir_file, tmp_path):
+        """The file's box follows the lines in the file, the directory's the lines it claims."""
+        full = AreaFile(mode_a_ir_file)
+        cut = tmp_path / "cut.area"
+        cut.write_bytes(Path(mode_a_ir_file).read_bytes()[:full.data_offset + 10 * full.line_len])
+        area = AreaFile(cut)
+        assert area.lines == 10
+        assert area.imgbox == (7213, 7213 + 10 * 8, 7592, 7592 + 24 * 4)
+        assert area.directory.imgbox == full.directory.imgbox == (7213, 7213 + 16 * 8, 7592, 7592 + 24 * 4)
+
     def test_nadir_sampling(self, mode_a_ir_file):
         """The nadir spacing follows the line and element resolution."""
         sampling = AreaFile(mode_a_ir_file).get_nadir_sampling()

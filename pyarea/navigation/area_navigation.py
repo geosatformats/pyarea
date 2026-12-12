@@ -4,41 +4,43 @@ from pyarea.navigation import hrit_navigation as hnav
 from pyarea.navigation import proj4_navigation as pnav
 
 
-def test_chunk_intersection(af=None, points=None, lon0=None, gt=None):
+def image_footprint(navigation, shape, lon0, gt, samples=65):
+    """Box of the output grid that the image covers: (top, bottom, left, right) in output lines and columns.
+
+    The image is navigated at ``samples`` x ``samples`` points, edges included, and the points are placed on the
+    output grid (geostationary, sub-satellite longitude ``lon0``, GDAL geotransform ``gt``). The box is padded by
+    the distance between neighbouring points, so a chunk of the output that the image touches is never outside it.
+    Returns None when no point of the image is on the earth.
+
+    :param navigation: the navigation of the AreaFile (needs ``toLatLon2``)
+    :param shape: (lines, elements) of the image data
     """
-    test if a chunk of image represented by four corners intersects an AreaFile
-    :param af: str, path tothe pyarea file
-    :param points: iter of 4 points (line, column) in range 0-number of lines in the image, 0-number of columns in the image
-    :param lon0: SSp longitude of the image (geos)
-    :param gt: geotransform
-    :return:
-    """
+    anl, anc = shape
+    lines = np.linspace(0, anl - 1, min(samples, anl))
+    elems = np.linspace(0, anc - 1, min(samples, anc))
+    lats, lons = navigation.toLatLon2(lines=lines[:, None], cols=elems[None, :])
+    lats, lons = np.broadcast_arrays(lats, lons)
+    valid = np.isfinite(lats) & np.isfinite(lons)
+    if not valid.any():
+        return None
+    Y, X = pnav.ll2YX(lat=lats[valid], lon=lons[valid], ssp=lon0)
+    xmin, xres, _, ymax, __, yres = gt
+    out_l = (np.asarray(Y) - ymax) / yres
+    out_c = (np.asarray(X) - xmin) / xres
+    valid = np.isfinite(out_l) & np.isfinite(out_c)
+    if not valid.any():
+        return None
+    out_l, out_c = out_l[valid], out_c[valid]
+    pad = 3 + np.ceil(max(np.ptp(out_l), np.ptp(out_c)) / (max(len(lines), len(elems)) - 1 or 1))
+    return out_l.min() - pad, out_l.max() + pad, out_c.min() - pad, out_c.max() + pad
 
 
-    nv = 1e30
-    nav = af.navigation
-    top, bottom, left, right = af.areabox
-    yres, xres = af.resolution
-    top*=yres
-    bottom*=yres
-    left*=xres
-    right*=xres
-    for e in points:
-        l, c = e
-        lat, lon = pnav.lc2ll(l=l, c=c, ssp=lon0, gt=gt)
-        if lat == nv or lon == nv:
-            continue
-        else:
-            area_cs, area_ls  = nav.toLinEle(latlon=[[lat], [lon]])
-            area_l = area_ls[0]
-            area_c = area_cs[0]
-
-            if (top <= area_l < bottom) and (left <=area_c < right):
-                return True
-    return False
-
-
-
+def chunk_intersects(footprint, start_line, end_line, start_col, end_col):
+    """True if the chunk [start_line, end_line) x [start_col, end_col) of the output grid overlaps the footprint."""
+    if footprint is None:
+        return False
+    top, bottom, left, right = footprint
+    return start_line <= bottom and end_line >= top and start_col <= right and end_col >= left
 
 
 def reproject_area2geos(af=None, out_resolution=2000, out_ssp=None, use_proj_navigation=False, reproject_in_chunks=False, return_gdalinfo=False):
@@ -86,7 +88,8 @@ def reproject_area2geos(af=None, out_resolution=2000, out_ssp=None, use_proj_nav
         half_width = offset * out_resolution
         geotr = -half_width, out_resolution, 0, half_width, 0, -out_resolution
         nsegs = 5 # split the full diska space into 5X5
-        seg_len = nl / nsegs
+        edges = np.linspace(0, nl, nsegs + 1).astype(int)  # whole pixels, the last segment takes the remainder
+        footprint = image_footprint(navigation, (anl, anc), lon0, geotr) if reproject_in_chunks else None
 
         if use_proj_navigation:
             if not reproject_in_chunks:
@@ -95,14 +98,10 @@ def reproject_area2geos(af=None, out_resolution=2000, out_ssp=None, use_proj_nav
 
             else:
                 for i in range(nsegs):
-                    sl = i * seg_len
-                    el = sl + seg_len
+                    sl, el = edges[i], edges[i + 1]
                     for j in range(nsegs):
-                        sc = j * seg_len
-                        ec = sc + seg_len
-                        corners = ((sl + 1, sc + 1), (sl + 1, ec + 1), (el + 1, sc + 1), (el + 1, ec + 1))
-                        should_continue = test_chunk_intersection(af=af, points=corners, lon0=lon0, gt=geotr)
-                        if should_continue:
+                        sc, ec = edges[j], edges[j + 1]
+                        if chunk_intersects(footprint, sl, el, sc, ec):
                             l, c = np.mgrid[sl:el, sc:ec]
                             lats, lons = pnav.lc2ll(l=l, c=c, ssp=lon0, gt=geotr)
                             navigation = af.navigation  # GVAR
@@ -128,15 +127,10 @@ def reproject_area2geos(af=None, out_resolution=2000, out_ssp=None, use_proj_nav
                                         lfac=scale_fact, coff=offset, loff=offset)
             else:
                 for i in range(nsegs):
-                    sl = i * seg_len
-                    el = sl + seg_len
+                    sl, el = edges[i], edges[i + 1]
                     for j in range(nsegs):
-                        sc = j * seg_len
-                        ec = sc + seg_len
-                        corners = ((sl + 1, sc + 1), (sl + 1, ec + 1), (el + 1, sc + 1), (el + 1, ec + 1))
-
-                        should_continue = test_chunk_intersection(af=af, points=corners, lon0=lon0, gt=geotr)
-                        if should_continue:
+                        sc, ec = edges[j], edges[j + 1]
+                        if chunk_intersects(footprint, sl, el, sc, ec):
                             l, c = np.ogrid[sl + 1:el + 1, sc + 1:ec + 1]
                             lats, lons = hnav.lc2ll(c=c.squeeze(), l=l.squeeze(), lon0=lon0, cfac=scale_fact,
                                                     lfac=scale_fact, coff=offset, loff=offset)

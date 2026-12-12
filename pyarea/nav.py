@@ -1251,11 +1251,6 @@ class LALONav(AreaNav):
         return self.to_lin_ele(lats, lons)
 
 
-# the nav block of a "GOES" file starts with the 4 ASCII bytes of the nav type code AreaNav already defines
-GOES_MAGIC = AreaNav.GOES.encode("ascii")
-
-_RDPDG = np.pi / 180.0
-
 _EQUATORIAL_RADIUS_KM = 6378.137
 
 
@@ -1271,18 +1266,6 @@ def _icon1(yymmdd):
     if year % 4 == 0 and month > 2:
         julday += 1
     return 1000 * year + julday
-
-
-def _check_magic(iarr, endian):
-    expected = int.from_bytes(GOES_MAGIC, "big" if endian == ">" else "little")
-    got = int(iarr[0]) & 0xFFFFFFFF
-    if got != expected:
-        raise ValueError(
-            f"Not a GOES nav block (word 1 = {iarr[0]!r}, expected "
-            f"{expected!r} for endian={endian!r}; if you're sure the "
-            f"raw bytes are b'GOES', this is probably an endian "
-            f"mismatch -- pass the same endian PregvarAreaFile detected)"
-        )
 
 
 # Scalar constants handed to _to_latlon_kernel() as one immutable bundle
@@ -1529,12 +1512,15 @@ class GOESNav(AreaNav):
                 ``navblock[0]`` is the 4 ASCII bytes ``GOES``).
             auxblock: Unused, kept for the AreaNav interface.
             **kwargs: ``byte_order`` ('>' or '<') and ``int_format`` as
-                passed by :class:`AreaNav`; the byte order is needed
-                because the ``GOES`` magic word is 4 ASCII bytes
-                reinterpreted as an int32 in the file's byte order.
+                passed by :class:`AreaNav`, which also reads the nav type
+                (``GOES``) from the first word.
+
+        Raises:
+            ValueError: the nav type is not ``GOES``.
         """
+        if self.navtype.strip() != self.GOES:
+            raise ValueError(f'Invalid navigation type: {self.navtype!r}')
         iarr = np.asarray(navblock, dtype=np.int64)
-        _check_magic(iarr, self.byte_order)
         _validate_nav_words(iarr)
 
         self.navday = int(iarr[1]) % 100000

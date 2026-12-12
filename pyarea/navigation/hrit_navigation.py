@@ -297,21 +297,6 @@ def lc2ll(c=None, l=None, lon0=None, cfac=None, lfac=None,coff=None, loff=None):
     return  yx2ll(y=y, x=x, lon0=lon0)
 
 
-def offset_lc(l=None, c=None, loff=None, coff=None, orig_loff=None, orig_coff=None):
-    """
-    Offsets original line/col coordinates with offset values from the header 130.
-
-    :param l: line coordinates, int or numpy array of ints,
-    :param c: column coordinates, int or numpy array of ints
-    :param loff: line offets, numy array of floats, having same size as l
-    :param coff: column offets, numpy array of floats having same size as c
-    :param orig_loff:, int, float, the default line offset form header 3
-    :param orig_coff:, int, float,, the defauylt column offset
-    :return:
-    """
-
-    return np.floor(l-orig_loff + loff).astype(np.uint16), np.floor(c-orig_coff + coff).astype(np.uint16)
-
 def YX2lc(X=None,Y=None, coff=None, loff=None, resolution=None):
     """
     Transforms Geostationary coordinates X/Y to raw line/col
