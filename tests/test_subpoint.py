@@ -41,7 +41,8 @@ def test_a_navigation_without_a_subpoint_is_an_error():
 
 
 class FakeAbinImage:
-    """What reproject_area2geos needs from a file: .navigation, .data and .close(). The window starts at the subpoint."""
+    """What reproject_area2geos needs from a file:.navigation, .data and .close(). The window starts at the subpoint.
+    """
 
     def __init__(self, lines=120, elements=120):
         self.navigation = test_abin_nav.make_nav(bres=1, loff=0.0, coff=0.0)
