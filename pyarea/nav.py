@@ -2470,6 +2470,10 @@ class ABINNav(AreaNav):
         """Array version of :meth:`toLinEle`: ``lats`` and ``lons`` to ``(lines, cols)``, NaN where not visible."""
         return self.to_lin_ele(lats, lons)
 
+    def getSubpoint(self):
+        """``(lat, lon)`` of the subpoint: on the equator, at the longitude of the block (degrees east)."""
+        return 0.0, float(self.plon)
+
 
 # The constants of GEOSnav.java (nvxgeos.dlm of McIDAS-X): EUMETSAT's LRIT/HRIT Global Specification (CGMS 03).
 _GEOS_RADPOL = 6356.5838  # radius of the Earth at the poles, km
@@ -2599,6 +2603,10 @@ class GEOSNav(AreaNav):
         """Array version of :meth:`toLinEle`: ``lats`` and ``lons`` to ``(lines, cols)``, NaN where not visible."""
         return self.to_lin_ele(lats, lons)
 
+    def getSubpoint(self):
+        """``(lat, lon)`` of the subpoint: on the equator, at the longitude of the block (degrees east)."""
+        return 0.0, self.plon / 10.0
+
 
 # The constants of MSATnav.java (nvxmsat.dlm of McIDAS-X), the Meteosat first generation images
 _MSAT_NOMORB = 42164.0  # nominal radial distance of the satellite, km
@@ -2713,6 +2721,10 @@ class MSATNav(AreaNav):
         """Array version of :meth:`toLinEle`: ``lats`` and ``lons`` to ``(lines, cols)``, NaN where not visible."""
         return self.to_lin_ele(lats, lons)
 
+    def getSubpoint(self):
+        """``(lat, lon)`` of the subpoint: on the equator, at the longitude of the file (degrees east)."""
+        return 0.0, -float(self.sublon)  # the file has it west positive
+
 
 class MSGTNav(AreaNav):
     """Navigation for Meteosat second generation (MET-8 to MET-11) AREA files, nav type MSGT.
@@ -2821,3 +2833,7 @@ class MSGTNav(AreaNav):
     def toLinEle2(self, lats=None, lons=None):
         """Array version of :meth:`toLinEle`: ``lats`` and ``lons`` to ``(lines, cols)``, NaN where not visible."""
         return self.to_lin_ele(lats, lons)
+
+    def getSubpoint(self):
+        """``(lat, lon)`` of the subpoint: on the equator, at the longitude of the block (degrees east)."""
+        return 0.0, float(self.sublon)

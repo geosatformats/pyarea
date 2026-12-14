@@ -4,6 +4,20 @@ from pyarea.navigation import hrit_navigation as hnav
 from pyarea.navigation import proj4_navigation as pnav
 
 
+def subpoint_longitude(navigation):
+    """Longitude (degrees east) of the subpoint of the navigation of a geostationary image.
+
+    GVAR navigations keep their reference point in ``subpoint``; the other navigations give it by ``getSubpoint()``.
+    """
+    subpoint = getattr(navigation, "subpoint", None)
+    if subpoint is not None and np.isfinite(subpoint[1]):
+        return subpoint[1]
+    lon = navigation.getSubpoint()[1]
+    if not np.isfinite(lon):
+        raise ValueError(f"The navigation {navigation.navtype!r} has no subpoint longitude, give it as out_ssp")
+    return lon
+
+
 def image_footprint(navigation, shape, lon0, gt, samples=65):
     """Box of the output grid that the image covers: (top, bottom, left, right) in output lines and columns.
 
@@ -82,7 +96,7 @@ def reproject_area2geos(af=None, out_resolution=2000, out_ssp=None, use_proj_nav
 
 
         # SS longitude
-        lon0 = navigation.subpoint[1] if out_ssp is None else out_ssp
+        lon0 = subpoint_longitude(navigation) if out_ssp is None else out_ssp
         lon0 = int(round(lon0))
         # compute GeoTranform
         half_width = offset * out_resolution

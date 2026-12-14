@@ -110,7 +110,7 @@ Calibrations currently implemented:
 
 ## License
 
-Copyright 2017 Ioan Ferencik, Solargis s.r.0 & Kin Largadas
+Copyright 2017 Ioan Ferencik, Solargis s.r.o & Kin Largadas
 
 This library is a Python port of `edu.wisc.ssec.mcidas`. Copyright 1998 - 2023
 by Tom Whittaker, Tommy Jasmin, Tom Rink, Don Murray, James Kelly, Bill Hibbard,
@@ -124,10 +124,11 @@ the GNU Lesser General Public License, version 3.0 or later.
 This library is free software; you can redistribute it and/or modify it under
 the terms of the GNU Lesser General Public License as published by the Free
 Software Foundation; either version 3.0 of the License, or (at your option)
-any later version. You may obtain a copy of the License at:
-
-    https://www.gnu.org/licenses/lgpl-3.0.html
+any later version.
 
 This library is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License along
+with this library; if not, see <https://www.gnu.org/licenses/lgpl-3.0.html>.

@@ -1,4 +1,4 @@
-"""Calibrate a single-band GVAR AREA file and write it as a GeoTIFF on a geostationary grid.
+"""Calibrate a single-band geostationary AREA file and write it as a GeoTIFF on a geostationary grid.
 
     python scripts/area_to_geotiff.py FILE.area OUT.tif [UNITS] [RESOLUTION_M] [--proj4] [--chunks]
 
@@ -16,7 +16,7 @@ import rasterio
 from rasterio.transform import Affine
 
 from pyarea.file import AreaFile
-from pyarea.navigation.area_navigation import reproject_area2geos
+from pyarea.navigation.area_navigation import reproject_area2geos, subpoint_longitude
 
 
 class _Calibrated:
@@ -37,7 +37,7 @@ def area_to_geotiff(area, out_path, units="TEMP", resolution=2000, use_proj_navi
     ``in_chunks`` reprojects it piece by piece to save memory.
     """
     data = area.read_calibrated(units)
-    ssp = area.navigation.subpoint[1]
+    ssp = subpoint_longitude(area.navigation)
     grid, (geotransform, proj4) = reproject_area2geos(
         _Calibrated(area.navigation, data), out_resolution=resolution, out_ssp=ssp,
         use_proj_navigation=use_proj_navigation, reproject_in_chunks=in_chunks, return_gdalinfo=True)
